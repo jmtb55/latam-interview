@@ -55,3 +55,17 @@ resource "google_service_account_iam_member" "build_acts_as_runtime" {
   role               = "roles/iam.serviceAccountUser"
   member             = google_service_account.build.member
 }
+
+resource "google_service_account" "ci" {
+  account_id   = "${var.service_name}-ci"
+  display_name = "${var.service_name} pull request checks"
+  description  = "Runs cloudbuild-pr.yaml. Can only write build logs."
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_project_iam_member" "ci_log_writer" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = google_service_account.ci.member
+}

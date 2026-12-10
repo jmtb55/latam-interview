@@ -10,6 +10,10 @@ output "runtime_service_account" {
   value = google_service_account.runtime.email
 }
 
+output "ci_service_account" {
+  value = google_service_account.ci.email
+}
+
 output "build_service_account" {
   value = google_service_account.build.email
 }
