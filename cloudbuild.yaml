@@ -1,0 +1,144 @@
+# Lint and test against a throwaway Postgres, build and push the image, run
+# migrations as a Cloud Run job, deploy and smoke-test. See README for manual runs.
+
+substitutions:
+  _REGION: us-central1
+  _SERVICE: users-api
+  _RUNTIME_SA: users-api-run@${PROJECT_ID}.iam.gserviceaccount.com
+  _SQL_INSTANCE: ${PROJECT_ID}:${_REGION}:users-api-db
+  _DB_SECRET: users-api-database-url
+  _TAG: ${SHORT_SHA}
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_SERVICE}/${_SERVICE}
+
+options:
+  dynamicSubstitutions: true
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1200s
+
+steps:
+  - id: start-test-db
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --detach
+      - --name=test-db
+      - --network=cloudbuild
+      - --env=POSTGRES_USER=users
+      - --env=POSTGRES_PASSWORD=users
+      - --env=POSTGRES_DB=users_test
+      - postgres:16-alpine
+    waitFor: ["-"]
+
+  - id: build-test-image
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "--target=test", "--tag=users-api-test", "."]
+    waitFor: ["-"]
+
+  - id: lint
+    name: gcr.io/cloud-builders/docker
+    args: ["run", "--rm", "users-api-test", "sh", "-c", "ruff check . && ruff format --check ."]
+    waitFor: [build-test-image]
+
+  - id: wait-for-test-db
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        for _ in $$(seq 30); do
+          docker exec test-db pg_isready -U users -d users_test && exit 0
+          sleep 1
+        done
+        echo "test database did not start" >&2
+        exit 1
+    waitFor: [start-test-db]
+
+  - id: test
+    name: gcr.io/cloud-builders/docker
+    args:
+      - run
+      - --rm
+      - --network=cloudbuild
+      - --env=TEST_DATABASE_URL=postgresql+psycopg://users:users@test-db:5432/users_test
+      - users-api-test
+    waitFor: [build-test-image, wait-for-test-db]
+
+  - id: build-image
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --target=runtime
+      - --tag=${_IMAGE}:${_TAG}
+      - --tag=${_IMAGE}:latest
+      - --label=org.opencontainers.image.revision=${COMMIT_SHA}
+      - .
+    waitFor: [build-test-image]
+
+  - id: push-image
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "--all-tags", "${_IMAGE}"]
+    waitFor: [lint, test, build-image]
+
+  - id: migrate
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - ${_SERVICE}-migrate
+      - --image=${_IMAGE}:${_TAG}
+      - --region=${_REGION}
+      - --service-account=${_RUNTIME_SA}
+      - --set-cloudsql-instances=${_SQL_INSTANCE}
+      - --set-secrets=DATABASE_URL=${_DB_SECRET}:latest
+      - --command=alembic
+      - --args=upgrade,head
+      - --tasks=1
+      - --max-retries=0
+      - --task-timeout=300s
+      - --execute-now
+      - --wait
+    waitFor: [push-image]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_IMAGE}:${_TAG}
+      - --region=${_REGION}
+      - --service-account=${_RUNTIME_SA}
+      - --set-cloudsql-instances=${_SQL_INSTANCE}
+      - --set-secrets=DATABASE_URL=${_DB_SECRET}:latest
+      - --set-env-vars=ENVIRONMENT=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID}
+      - --no-invoker-iam-check
+      - --port=8080
+      - --cpu=1
+      - --memory=512Mi
+      - --concurrency=40
+      - --min-instances=0
+      - --max-instances=3
+      - --timeout=30s
+      - --startup-probe=httpGet.path=/health/ready,httpGet.port=8080,periodSeconds=2,timeoutSeconds=2,failureThreshold=15
+      - --liveness-probe=httpGet.path=/health,httpGet.port=8080,periodSeconds=30,timeoutSeconds=3
+      - --labels=commit=${_TAG}
+    waitFor: [migrate]
+
+  - id: smoke-test
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        url=$$(gcloud run services describe ${_SERVICE} --region=${_REGION} --format='value(status.url)')
+        curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$$url/health/ready"
+        curl -fsS -o /dev/null "$$url/api/v1/users?limit=1"
+    waitFor: [deploy]
+
+images:
+  - ${_IMAGE}:${_TAG}
+  - ${_IMAGE}:latest
