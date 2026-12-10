@@ -11,7 +11,7 @@ Every request under `/api/` needs an API key (see [Authentication](#authenticati
 
 - Python 3.13, FastAPI, Pydantic v2
 - PostgreSQL 16 with SQLAlchemy 2 and Alembic migrations
-- pytest + coverage, ruff for linting and formatting
+- pytest + coverage, ruff for linting and formatting, mypy (strict) for types
 - Docker (multi-stage: `test` and `runtime` targets)
 - GCP: Cloud Run, Cloud SQL, Secret Manager, Artifact Registry, Cloud Build
 - Terraform for the infrastructure
@@ -20,7 +20,7 @@ Every request under `/api/` needs an API key (see [Authentication](#authenticati
 
 ```
 app/
-  api/            routers (users, health) and dependencies
+  api/            routers (users, health), dependencies and shared OpenAPI responses
   config.py       settings from environment variables
   db.py           engine and session handling
   models.py       SQLAlchemy models
@@ -29,7 +29,7 @@ app/
   errors.py       domain exceptions and HTTP error mapping
   security.py     API key check, rate limiting, body limits, security headers
   ratelimit.py    in-memory sliding window rate limiter
-  middleware.py   request id + access log
+  middleware.py   request id, access log, trailing slash and HEAD handling
   logging_config.py
 migrations/       Alembic migrations
 tests/            pytest suite
@@ -44,6 +44,7 @@ Requirements: Python 3.13, Docker with the compose plugin.
 ```bash
 make install    # creates .venv and installs dependencies
 make test       # starts Postgres in docker and runs the test suite
+make lint       # ruff + mypy
 make run        # applies migrations and starts the API on http://localhost:8080
 ```
 
@@ -73,7 +74,9 @@ Configuration is read from environment variables (or a `.env` file):
 
 ## API
 
-All user endpoints live under `/api/v1/users`.
+All user endpoints live under `/api/v1/users`. A trailing slash is accepted on every path (no redirect), and `HEAD` works wherever `GET` does.
+
+The OpenAPI spec at `/openapi.json` documents every field, parameter, error and header, with named request examples you can pick from in Swagger. Operation ids are short (`create_user`, `list_users`, ...) so generated clients read well.
 
 | Method | Path                    | Description                      | Success |
 |--------|-------------------------|----------------------------------|---------|
@@ -226,6 +229,17 @@ curl -i -X DELETE -H "Authorization: Bearer $KEY" "$API/api/v1/users/3f1c2a9e-8b
 HTTP/2 204
 ```
 
+Health checks (no key needed):
+
+```bash
+curl "$API/health"
+# 200 {"status": "ok"}
+
+curl "$API/health/ready"
+# 200 {"status": "ok", "database": "up"}
+# 503 {"status": "unavailable", "database": "down"} if the database can't be reached
+```
+
 Some error responses:
 
 ```bash
@@ -254,7 +268,7 @@ make test
 TEST_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db .venv/bin/pytest
 ```
 
-Tests are split per endpoint (`test_create_user.py`, `test_list_users.py`, ...) plus health, error handling and logging. Coverage must stay above 90%; it is currently around 99%.
+Tests are split per endpoint (`test_create_user.py`, `test_list_users.py`, ...) plus authentication, rate limiting, request limits, security headers, HTTP semantics, the OpenAPI spec, health, error handling and logging. 159 tests, 98% branch coverage; the build fails under 90%.
 
 ## Deployment
 
@@ -285,7 +299,7 @@ Cloud Run service "users-api" ──(Cloud SQL connector, unix socket)──> Cl
 
 1. Start a Postgres container on the `cloudbuild` network.
 2. Build the `test` image target.
-3. Run ruff (lint, format check and the bandit-based security rules).
+3. Run ruff (lint, format check and the bandit-based security rules) and mypy in strict mode.
 4. Run `pip-audit` on the runtime dependencies to catch packages with known vulnerabilities.
 5. Run pytest against the Postgres container.
 6. Build the `runtime` image, tagged with the short commit SHA and `latest`.
