@@ -34,7 +34,8 @@ app/
 migrations/       Alembic migrations
 tests/            pytest suite
 terraform/        GCP infrastructure
-cloudbuild.yaml   CI/CD pipeline
+cloudbuild.yaml      deploy pipeline (push to main)
+cloudbuild-pr.yaml   checks for pull requests
 ```
 
 ## Running locally
@@ -96,6 +97,8 @@ Send the API key in the `Authorization` header with the `Bearer` scheme:
 ```
 Authorization: Bearer <api-key>
 ```
+
+`X-API-Key: <api-key>` is accepted too, for clients that expect that convention. If both are sent, `Authorization` is the one checked.
 
 - Every path under `/api/` requires it, including paths that don't exist, so a new route can't be published without protection by mistake. `/health`, `/health/ready` and the docs are public.
 - Keys are only accepted in the header, never in the query string, so they don't end up in access logs or browser history.
@@ -268,31 +271,37 @@ make test
 TEST_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db .venv/bin/pytest
 ```
 
-Tests are split per endpoint (`test_create_user.py`, `test_list_users.py`, ...) plus authentication, rate limiting, request limits, security headers, HTTP semantics, the OpenAPI spec, health, error handling and logging. 159 tests, 98% branch coverage; the build fails under 90%.
+Tests are split per endpoint (`test_create_user.py`, `test_list_users.py`, ...) plus authentication, rate limiting, request limits, security headers, HTTP semantics, the OpenAPI spec, health, error handling and logging. 162 tests, 98% branch coverage; the build fails under 90%.
 
 ## Deployment
 
 ### Architecture
 
 ```
-GitHub (push to main)
-   |
-Cloud Build trigger ── cloudbuild.yaml
-   |  lint + tests (Postgres container) ── build image ── push to Artifact Registry
-   |  migrations (Cloud Run job) ── deploy (Cloud Run) ── smoke test
-   v
+GitHub
+   ├── pull request ──> Cloud Build "users-api-pr" (cloudbuild-pr.yaml)
+   │                      lint, types, audit, tests, image scan. No deploy.
+   └── push to main ──> Cloud Build "users-api-deploy" (cloudbuild.yaml)
+                          same checks ── push to Artifact Registry
+                          migrations (Cloud Run job)
+                          deploy candidate revision (no traffic) ── smoke test ── promote
+                                 │
+                                 v
 Cloud Run service "users-api" ──(Cloud SQL connector, unix socket)──> Cloud SQL Postgres 16
-        |
-        └── DATABASE_URL and API_KEY_HASHES from Secret Manager
+        │
+        ├── DATABASE_URL and API_KEY_HASHES from Secret Manager
+        └── Cloud Monitoring: uptime check, alerts by email
 ```
 
 - The service runs as its own service account with only `roles/cloudsql.client` and read access to its two secrets.
-- Cloud Build runs as a separate service account with `roles/run.admin` (needed to deploy and make the service public), `roles/logging.logWriter`, write access to the image repository and permission to act as the runtime service account. It can't read the database secret.
+- The deploy pipeline runs as its own service account with `roles/run.admin` (needed to deploy and make the service public), `roles/logging.logWriter`, write access to the image repository and permission to act as the runtime service account. It can't read the secrets.
+- Pull request checks run as a third service account that can only write logs, since a PR can change the pipeline itself. PRs from outside contributors need a `/gcbrun` comment from a collaborator before they build.
 - Cloud SQL has a public IP but no authorized networks, so connections only go through the Cloud SQL connector, which checks IAM.
 - Cloud Run lets any request reach the container (`--allow-unauthenticated`) and the API key is checked by the app. Google's IAM auth on Cloud Run expects Google identity tokens, which doesn't suit a single key handed to an external client.
 - Migrations run as a Cloud Run job (`users-api-migrate`) with the same image before the new revision is deployed. If they fail, the deploy doesn't happen.
 - The startup probe hits `/health/ready`, so a revision that can't reach the database never receives traffic and the previous one keeps serving.
 - `max-instances=3` and a pool of 5+2 connections per instance keep the total under the 25 connections allowed on `db-f1-micro`.
+- `min-instances` comes from Terraform (`min_instances`). It is set to 1 while the API is being reviewed, so nobody waits for a cold start; 0 lets it scale to zero.
 - Logs are JSON lines on stdout with Cloud Logging field names (`severity`, `logging.googleapis.com/trace`), so they show up with the right level and are linked to the request trace.
 
 ### Pipeline (`cloudbuild.yaml`)
@@ -303,26 +312,52 @@ Cloud Run service "users-api" ──(Cloud SQL connector, unix socket)──> Cl
 4. Run `pip-audit` on the runtime dependencies to catch packages with known vulnerabilities.
 5. Run pytest against the Postgres container.
 6. Build the `runtime` image, tagged with the short commit SHA and `latest`.
-7. Push to Artifact Registry. Only happens if lint, audit and tests passed.
-8. Update and run the migration job, waiting for it to finish.
-9. Deploy the new revision to Cloud Run.
-10. Smoke test: `/health/ready` must return 200 and `/api/v1/users` without a key must return 401, so a deploy that accidentally exposes the API fails.
+7. Scan that image with [Trivy](https://trivy.dev). Any HIGH or CRITICAL vulnerability with a fix available fails the build.
+8. Push to Artifact Registry. Only happens if lint, audit, tests and the scan passed.
+9. Update and run the migration job, waiting for it to finish.
+10. Deploy the new revision with no traffic and the tag `candidate`.
+11. Smoke test the candidate through its own URL (`https://candidate---<service-host>`): `/health/ready` and `/docs` must answer, `/api/v1/users` without a key must return 401 and the security headers must be there.
+12. Move all traffic to the new revision and check the public URL.
 
-The test database and the test image start at the same time, and the runtime image is built while lint, audit and tests run.
+If anything fails before step 12, users keep hitting the previous revision. Rolling back by hand is one command: `gcloud run services update-traffic users-api --to-revisions=<previous-revision>=100`.
+
+The test database and the test image start at the same time, and the runtime image is built and scanned while lint, audit and tests run. Migrations run before the switch, so they have to stay compatible with the previous revision (add columns first, remove them in a later release).
+
+`cloudbuild-pr.yaml` runs steps 1 to 7 on every pull request, without pushing or deploying.
+
+Every image used by the pipeline is pinned to a version (`docker:29.10.1-cli`, `postgres:16.16-alpine`, same minor version as Cloud SQL, `aquasec/trivy:0.77.0`, `cloud-sdk:595.0.0-slim`), so builds don't change underneath.
+
+### Monitoring
+
+Defined in `terraform/monitoring.tf`, with alerts sent by email:
+
+- Uptime check on `/health/ready` every 5 minutes from several regions. Alert when it fails from 2 or more.
+- Alert on more than 5 responses with status 5xx in 5 minutes.
+- A log-based metric counting wrong API keys, with an alert above 50 in 5 minutes (someone guessing keys).
 
 ### Setting it up from scratch
+
+Terraform state goes in a private, versioned GCS bucket, because it holds the database password and the API key. Create the bucket once:
+
+```bash
+gcloud storage buckets create gs://PROJECT_ID-tfstate --location=us-central1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets update gs://PROJECT_ID-tfstate --versioning
+```
+
+Then:
 
 ```bash
 gcloud auth application-default login
 cd terraform
-cp terraform.tfvars.example terraform.tfvars   # set project_id, leave github_owner empty for now
-terraform init
+cp terraform.tfvars.example terraform.tfvars   # set project_id, leave github_owner and service_url empty for now
+terraform init -backend-config="bucket=PROJECT_ID-tfstate"
 terraform apply
 ```
 
-Terraform creates the APIs, the Artifact Registry repository, the Cloud SQL instance, database and user, the `DATABASE_URL` secret, the API key, and both service accounts with their roles. The Cloud Run service itself is created and updated by the pipeline, so its configuration lives in `cloudbuild.yaml`.
+Terraform creates the APIs, the Artifact Registry repository, the Cloud SQL instance, database and user, the `DATABASE_URL` secret, the API key, the service accounts with their roles, the build triggers and the monitoring. The Cloud Run service itself is created and updated by the pipeline, so its configuration lives in `cloudbuild.yaml`.
 
-Then connect the GitHub repository to Cloud Build (Cloud Build > Repositories (1st gen) > Connect repository, using the GitHub app). This is a one-time OAuth step that can't be done from Terraform. After that, set `github_owner` and `github_repo` in `terraform.tfvars` and run `terraform apply` again to create the trigger.
+Then connect the GitHub repository to Cloud Build (Cloud Build > Repositories (1st gen) > Connect repository, using the GitHub app). This is a one-time OAuth step that can't be done from Terraform. After that, set `github_owner` and `github_repo` in `terraform.tfvars` and run `terraform apply` again to create the triggers. Once the first deploy is done, set `service_url` too so the uptime check is created.
 
 The API key is generated by Terraform and only its SHA-256 goes to Secret Manager. To read the key and hand it to a client:
 
@@ -339,9 +374,7 @@ gcloud builds triggers run users-api-deploy --branch=main
 
 `API_KEY_HASHES` accepts several hashes separated by commas, so a new key can be added next to the old one before the old one is removed.
 
-Terraform state is kept locally here. It contains the database password and the API key, so for a shared setup it should go in a GCS backend with restricted access.
-
-Every push to `main` runs the pipeline, except commits that only touch Markdown files or `terraform/`. To run it by hand:
+Every push to `main` runs the deploy pipeline, except commits that only touch Markdown files, `terraform/` or `cloudbuild-pr.yaml`. To run it by hand:
 
 ```bash
 gcloud builds triggers run users-api-deploy --branch=main
@@ -355,6 +388,7 @@ gcloud run jobs delete users-api-migrate --region us-central1
 cd terraform
 terraform apply -var deletion_protection=false
 terraform destroy
+gcloud storage rm -r gs://PROJECT_ID-tfstate
 ```
 
 ## Security
@@ -364,7 +398,7 @@ Measures taken against the [OWASP API Security Top 10 (2023)](https://owasp.org/
 | Risk | What the API does |
 |------|-------------------|
 | API1 Broken Object Level Authorization | There is a single client role, so every valid key can access every user. With per-tenant keys, queries would be scoped by the key's owner. |
-| API2 Broken Authentication | API key required on every `/api/` path, sent only in the `Authorization` header, stored as SHA-256 and compared in constant time. 20 wrong keys in 5 minutes lock the client IP out for the rest of the window. Keys never appear in logs. |
+| API2 Broken Authentication | API key required on every `/api/` path, sent only in a header (`Authorization` or `X-API-Key`), never in the URL, stored as SHA-256 and compared in constant time. 20 wrong keys in 5 minutes lock the client IP out for the rest of the window. Keys never appear in logs. |
 | API3 Broken Object Property Level Authorization | Request models reject unknown fields, so `id`, `created_at` and `updated_at` can't be set by clients (mass assignment). Responses go through an explicit response model. |
 | API4 Unrestricted Resource Consumption | 600 requests per minute per client IP (with `RateLimit-*` headers), page size capped at 100, request bodies capped at 16 KB (chunked bodies too), 30 s request timeout and at most 3 Cloud Run instances. |
 | API5 Broken Function Level Authorization | Protection is applied by path prefix, not per route, so nothing under `/api/` can be left open. |
@@ -377,7 +411,9 @@ Other measures:
 - Strict input validation (types, lengths, formats, enums). Non-JSON bodies get `415`.
 - Secrets live in Secret Manager and are only readable by the runtime service account.
 - Least-privilege service accounts for runtime and CI, and Cloud SQL without authorized networks.
-- `pip-audit` and ruff's bandit rules run on every build.
+- `pip-audit` and ruff's bandit rules run on every build, and every image is scanned with Trivy before it can be pushed.
+- The runtime image applies Debian security updates at build time and doesn't contain pip, which also removes the libraries pip bundles.
+- Wrong API keys feed a log-based metric with an email alert, so a key-guessing attempt is noticed.
 - Failed authentication and rate-limit hits are logged as warnings with the client IP, for alerting.
 
 Known limits: rate-limit counters are kept in memory per instance, so the effective limit is up to 3x with 3 instances. A shared limit would need Redis (Memorystore) or Cloud Armor in front of a load balancer, which I left out to keep costs down.
