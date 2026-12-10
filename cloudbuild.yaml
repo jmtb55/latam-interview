@@ -1,5 +1,8 @@
-# Lint, audit dependencies and test against a throwaway Postgres, build and push
-# the image, run migrations as a Cloud Run job, deploy and smoke-test.
+# CD pipeline, runs on every push to main:
+# lint, type check, dependency audit and tests against a throwaway Postgres,
+# build and scan the image, push it, run migrations as a Cloud Run job, then a
+# blue/green deploy: the new revision gets no traffic until its smoke test passes.
+# Pull requests run the same checks without deploying (cloudbuild-pr.yaml).
 
 substitutions:
   _REGION: us-central1
@@ -8,6 +11,7 @@ substitutions:
   _SQL_INSTANCE: ${PROJECT_ID}:${_REGION}:users-api-db
   _DB_SECRET: users-api-database-url
   _API_KEY_SECRET: users-api-api-key-hashes
+  _MIN_INSTANCES: "0"
   _TAG: ${SHORT_SHA}
   _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_SERVICE}/${_SERVICE}
 
@@ -15,11 +19,11 @@ options:
   dynamicSubstitutions: true
   logging: CLOUD_LOGGING_ONLY
 
-timeout: 1200s
+timeout: 1800s
 
 steps:
   - id: start-test-db
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args:
       - run
       - --detach
@@ -28,27 +32,27 @@ steps:
       - --env=POSTGRES_USER=users
       - --env=POSTGRES_PASSWORD=users
       - --env=POSTGRES_DB=users_test
-      - postgres:16-alpine
+      - postgres:16.16-alpine
     waitFor: ["-"]
 
   - id: build-test-image
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args: ["build", "--target=test", "--tag=users-api-test", "."]
     waitFor: ["-"]
 
   - id: lint
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args: ["run", "--rm", "users-api-test", "sh", "-c", "ruff check . && ruff format --check . && mypy"]
     waitFor: [build-test-image]
 
   - id: audit
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args: ["run", "--rm", "users-api-test", "pip-audit", "-r", "requirements.txt"]
     waitFor: [build-test-image]
 
   - id: wait-for-test-db
-    name: gcr.io/cloud-builders/docker
-    entrypoint: bash
+    name: docker:29.10.1-cli
+    entrypoint: sh
     args:
       - -c
       - |
@@ -61,7 +65,7 @@ steps:
     waitFor: [start-test-db]
 
   - id: test
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args:
       - run
       - --rm
@@ -71,7 +75,7 @@ steps:
     waitFor: [build-test-image, wait-for-test-db]
 
   - id: build-image
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args:
       - build
       - --target=runtime
@@ -81,13 +85,30 @@ steps:
       - .
     waitFor: [build-test-image]
 
+  - id: save-image
+    name: docker:29.10.1-cli
+    args: ["save", "--output=/workspace/image.tar", "${_IMAGE}:${_TAG}"]
+    waitFor: [build-image]
+
+  - id: scan-image
+    name: aquasec/trivy:0.77.0
+    args:
+      - image
+      - --input=/workspace/image.tar
+      - --scanners=vuln
+      - --severity=HIGH,CRITICAL
+      - --ignore-unfixed
+      - --exit-code=1
+      - --no-progress
+    waitFor: [save-image]
+
   - id: push-image
-    name: gcr.io/cloud-builders/docker
+    name: docker:29.10.1-cli
     args: ["push", "--all-tags", "${_IMAGE}"]
-    waitFor: [lint, audit, test, build-image]
+    waitFor: [lint, audit, test, scan-image]
 
   - id: migrate
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:595.0.0-slim
     entrypoint: gcloud
     args:
       - run
@@ -108,46 +129,71 @@ steps:
       - --wait
     waitFor: [push-image]
 
-  - id: deploy
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
-    entrypoint: gcloud
-    args:
-      - run
-      - deploy
-      - ${_SERVICE}
-      - --image=${_IMAGE}:${_TAG}
-      - --region=${_REGION}
-      - --service-account=${_RUNTIME_SA}
-      - --set-cloudsql-instances=${_SQL_INSTANCE}
-      - --set-secrets=DATABASE_URL=${_DB_SECRET}:latest,API_KEY_HASHES=${_API_KEY_SECRET}:latest
-      - --set-env-vars=ENVIRONMENT=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},TRUSTED_PROXY_HOPS=1
-      - --allow-unauthenticated
-      - --port=8080
-      - --cpu=1
-      - --memory=512Mi
-      - --concurrency=40
-      - --min-instances=0
-      - --max-instances=3
-      - --timeout=30s
-      - --startup-probe=httpGet.path=/health/ready,httpGet.port=8080,periodSeconds=2,timeoutSeconds=2,failureThreshold=15
-      - --liveness-probe=httpGet.path=/health,httpGet.port=8080,periodSeconds=30,timeoutSeconds=3
-      - --labels=commit=${_TAG}
-    waitFor: [migrate]
-
-  - id: smoke-test
-    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+  # The new revision is tagged "candidate" and gets no traffic. A brand new
+  # service can't start without traffic, so the first deploy goes live directly.
+  - id: deploy-candidate
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:595.0.0-slim
     entrypoint: bash
     args:
       - -c
       - |
-        url=$$(gcloud run services describe ${_SERVICE} --region=${_REGION} --format='value(status.url)')
+        set -euo pipefail
+        traffic=--no-traffic
+        if ! gcloud run services describe ${_SERVICE} --region=${_REGION} >/dev/null 2>&1; then
+          traffic=""
+        fi
+        gcloud run deploy ${_SERVICE} $$traffic \
+          --tag=candidate \
+          --image=${_IMAGE}:${_TAG} \
+          --region=${_REGION} \
+          --service-account=${_RUNTIME_SA} \
+          --set-cloudsql-instances=${_SQL_INSTANCE} \
+          --set-secrets=DATABASE_URL=${_DB_SECRET}:latest,API_KEY_HASHES=${_API_KEY_SECRET}:latest \
+          --set-env-vars=ENVIRONMENT=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},TRUSTED_PROXY_HOPS=1 \
+          --allow-unauthenticated \
+          --port=8080 \
+          --cpu=1 \
+          --memory=512Mi \
+          --concurrency=40 \
+          --min-instances=${_MIN_INSTANCES} \
+          --max-instances=3 \
+          --timeout=30s \
+          --startup-probe=httpGet.path=/health/ready,httpGet.port=8080,periodSeconds=2,timeoutSeconds=2,failureThreshold=15 \
+          --liveness-probe=httpGet.path=/health,httpGet.port=8080,periodSeconds=30,timeoutSeconds=3 \
+          --labels=commit=${_TAG}
+    waitFor: [migrate]
+
+  - id: smoke-test-candidate
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:595.0.0-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        service_url=$$(gcloud run services describe ${_SERVICE} --region=${_REGION} --format='value(status.url)')
+        url="https://candidate---$${service_url#https://}"
+        echo "candidate: $$url"
         curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$$url/health/ready"
+        curl -fsS -o /dev/null "$$url/docs"
         code=$$(curl -s -o /dev/null -w '%{http_code}' "$$url/api/v1/users")
         if [ "$$code" != 401 ]; then
           echo "expected 401 without an API key, got $$code" >&2
           exit 1
         fi
-    waitFor: [deploy]
+        curl -sI "$$url/health" | grep -qi '^x-content-type-options: nosniff'
+    waitFor: [deploy-candidate]
+
+  - id: promote
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:595.0.0-slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        gcloud run services update-traffic ${_SERVICE} --region=${_REGION} --to-latest
+        url=$$(gcloud run services describe ${_SERVICE} --region=${_REGION} --format='value(status.url)')
+        curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "$$url/health/ready"
+    waitFor: [smoke-test-candidate]
 
 images:
   - ${_IMAGE}:${_TAG}
