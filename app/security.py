@@ -1,3 +1,7 @@
+"""API key authentication, rate limiting, request body checks and security
+headers. All of it runs as middleware so it applies to every path under /api,
+including paths that don't exist."""
+
 import hashlib
 import hmac
 import logging
@@ -13,7 +17,7 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-API_PREFIX = "/api/"
+API_PREFIX = "/api"
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 CallNext = Callable[[Request], Awaitable[Response]]
@@ -48,6 +52,10 @@ DOCS_CSP = (
 )
 
 
+def is_api_path(path: str) -> bool:
+    return path == API_PREFIX or path.startswith(API_PREFIX + "/")
+
+
 def hash_api_key(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
@@ -71,7 +79,9 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def error_response(status_code: int, detail: str, headers: dict | None = None) -> JSONResponse:
+def error_response(
+    status_code: int, detail: str, headers: dict[str, str] | None = None
+) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"detail": detail}, headers=headers)
 
 
@@ -86,7 +96,7 @@ async def security_headers_middleware(request: Request, call_next: CallNext) -> 
 
 
 async def rate_limit_middleware(request: Request, call_next: CallNext) -> Response:
-    if not request.url.path.startswith(API_PREFIX):
+    if not is_api_path(request.url.path):
         return await call_next(request)
 
     ip = client_ip(request)
@@ -108,7 +118,7 @@ async def rate_limit_middleware(request: Request, call_next: CallNext) -> Respon
 
 
 async def api_key_middleware(request: Request, call_next: CallNext) -> Response:
-    if not request.url.path.startswith(API_PREFIX):
+    if not is_api_path(request.url.path):
         return await call_next(request)
 
     ip = client_ip(request)
@@ -148,7 +158,7 @@ class RequestBodyGuard:
         if (
             scope["type"] != "http"
             or scope["method"] not in BODY_METHODS
-            or not scope["path"].startswith(API_PREFIX)
+            or not is_api_path(scope["path"])
         ):
             await self.app(scope, receive, send)
             return

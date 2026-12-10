@@ -1,9 +1,12 @@
+"""Request id, access logging and request normalization."""
+
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import get_settings
 from app.logging_config import request_id_var, trace_var
@@ -49,3 +52,37 @@ async def request_context(
 
     response.headers["X-Request-ID"] = request_id
     return response
+
+
+class NormalizeRequest:
+    """Serves `/api/v1/users/` the same as `/api/v1/users` instead of redirecting
+    (a redirect would also have to get the scheme right behind Cloud Run), and
+    answers HEAD like GET without a body."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path: str = scope["path"]
+        if len(path) > 1 and path.endswith("/"):
+            raw_path: bytes = scope.get("raw_path") or path.encode()
+            scope = {
+                **scope,
+                "path": path.rstrip("/") or "/",
+                "raw_path": raw_path.rstrip(b"/") or b"/",
+            }
+
+        if scope["method"] != "HEAD":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_without_body(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                message = {**message, "body": b""}
+            await send(message)
+
+        await self.app({**scope, "method": "GET"}, receive, send_without_body)
