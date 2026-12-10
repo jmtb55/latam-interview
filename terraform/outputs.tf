@@ -17,3 +17,13 @@ output "build_service_account" {
 output "database_url_secret" {
   value = google_secret_manager_secret.database_url.secret_id
 }
+
+output "api_key_hashes_secret" {
+  value = google_secret_manager_secret.api_key_hashes.secret_id
+}
+
+output "api_key" {
+  description = "API key for clients. Read it with: terraform output -raw api_key"
+  value       = local.api_key
+  sensitive   = true
+}

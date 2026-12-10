@@ -17,11 +17,12 @@ resource "google_cloudbuild_trigger" "deploy" {
   }
 
   substitutions = {
-    _REGION       = var.region
-    _SERVICE      = var.service_name
-    _RUNTIME_SA   = google_service_account.runtime.email
-    _SQL_INSTANCE = google_sql_database_instance.main.connection_name
-    _DB_SECRET    = google_secret_manager_secret.database_url.secret_id
+    _REGION         = var.region
+    _SERVICE        = var.service_name
+    _RUNTIME_SA     = google_service_account.runtime.email
+    _SQL_INSTANCE   = google_sql_database_instance.main.connection_name
+    _DB_SECRET      = google_secret_manager_secret.database_url.secret_id
+    _API_KEY_SECRET = google_secret_manager_secret.api_key_hashes.secret_id
   }
 
   depends_on = [

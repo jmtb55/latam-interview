@@ -18,6 +18,12 @@ resource "google_secret_manager_secret_iam_member" "runtime_database_url" {
   member    = google_service_account.runtime.member
 }
 
+resource "google_secret_manager_secret_iam_member" "runtime_api_key_hashes" {
+  secret_id = google_secret_manager_secret.api_key_hashes.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.runtime.member
+}
+
 resource "google_service_account" "build" {
   account_id   = "${var.service_name}-build"
   display_name = "${var.service_name} Cloud Build"
