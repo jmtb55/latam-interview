@@ -36,6 +36,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://users:users@db:5432/users
       LOG_FORMAT: text
+      # sha256 of "local-dev-key", only for local use
+      API_KEY_HASHES: ed5a18fb8f807f996d649e379d3f35f39c543a91bdbf88c492f2ebd10d4df86c
     ports:
       - "8080:8080"
     depends_on:
