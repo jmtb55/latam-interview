@@ -2,6 +2,8 @@ resource "google_service_account" "runtime" {
   account_id   = "${var.service_name}-run"
   display_name = "${var.service_name} runtime"
   description  = "Identity of the Cloud Run service and the migration job"
+
+  depends_on = [google_project_service.enabled]
 }
 
 resource "google_project_iam_member" "runtime_sql_client" {
@@ -20,6 +22,8 @@ resource "google_service_account" "build" {
   account_id   = "${var.service_name}-build"
   display_name = "${var.service_name} Cloud Build"
   description  = "Runs the CI/CD pipeline in cloudbuild.yaml"
+
+  depends_on = [google_project_service.enabled]
 }
 
 resource "google_project_iam_member" "build" {
