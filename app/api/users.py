@@ -18,14 +18,14 @@ from app.api.openapi import (
 )
 from app.models import Role, User
 from app.schemas import UserCreate, UserPage, UserRead, UserUpdate
-from app.security import bearer_scheme
+from app.security import api_key_header_scheme, bearer_scheme
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/users",
     tags=["users"],
-    dependencies=[Security(bearer_scheme)],
+    dependencies=[Security(bearer_scheme), Security(api_key_header_scheme)],
     responses=AUTH_ERRORS,
 )
 

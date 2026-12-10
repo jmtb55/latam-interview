@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPBearer
+from fastapi.security import APIKeyHeader, HTTPBearer
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -22,12 +22,18 @@ BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 
 CallNext = Callable[[Request], Awaitable[Response]]
 
-# Only documents the scheme in OpenAPI (Swagger's "Authorize" button).
-# The check itself is api_key_middleware, which covers every path under /api/.
+# These only document the two accepted headers in OpenAPI (Swagger's "Authorize"
+# button). The check itself is api_key_middleware, which covers every path under /api.
 bearer_scheme = HTTPBearer(
     auto_error=False,
     scheme_name="ApiKey",
-    description="API key sent as `Authorization: Bearer <key>`.",
+    description="API key sent as `Authorization: Bearer <key>`. Preferred.",
+)
+api_key_header_scheme = APIKeyHeader(
+    name="X-API-Key",
+    auto_error=False,
+    scheme_name="ApiKeyHeader",
+    description="Alternative: API key sent as `X-API-Key: <key>`.",
 )
 
 COMMON_HEADERS = {
@@ -64,6 +70,17 @@ def is_valid_api_key(key: str) -> bool:
     digest = hash_api_key(key)
     hashes = [h.strip().lower() for h in get_settings().api_key_hashes.split(",") if h.strip()]
     return any(hmac.compare_digest(digest, h) for h in hashes)
+
+
+def presented_api_key(request: Request) -> str | None:
+    """The key sent by the client, or None if it sent none. `Authorization`
+    wins when both headers are present; a non-Bearer scheme counts as a wrong
+    key rather than no key."""
+    authorization = request.headers.get("authorization")
+    if authorization is not None:
+        scheme, _, key = authorization.partition(" ")
+        return key.strip() if scheme.lower() == "bearer" else ""
+    return request.headers.get("x-api-key")
 
 
 def client_ip(request: Request) -> str:
@@ -129,12 +146,11 @@ async def api_key_middleware(request: Request, call_next: CallNext) -> Response:
             429, "Too many failed authentication attempts", {"Retry-After": str(wait)}
         )
 
-    authorization = request.headers.get("authorization")
-    scheme, _, key = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not is_valid_api_key(key.strip()):
-        # A request without the header isn't guessing a key, so only
-        # requests that send a wrong one count towards the lockout.
-        if authorization is not None:
+    key = presented_api_key(request)
+    if key is None or not is_valid_api_key(key):
+        # A request without a key isn't guessing one, so only requests that
+        # send a wrong key count towards the lockout.
+        if key is not None:
             failures.hit(ip)
             logger.warning(
                 "authentication failed for %s %s from %s", request.method, request.url.path, ip

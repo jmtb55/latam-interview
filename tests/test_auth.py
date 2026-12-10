@@ -46,6 +46,27 @@ def test_scheme_is_case_insensitive(anon: TestClient) -> None:
     assert response.status_code == 200
 
 
+def test_x_api_key_header_is_accepted(anon: TestClient) -> None:
+    response = anon.get(USERS_URL, headers={"X-API-Key": TEST_API_KEY})
+
+    assert response.status_code == 200
+
+
+def test_wrong_x_api_key_returns_401_and_counts(anon: TestClient) -> None:
+    app.state.auth_failure_limiter = SlidingWindowLimiter(1, 300)
+
+    assert anon.get(USERS_URL, headers={"X-API-Key": "guess"}).status_code == 401
+    assert anon.get(USERS_URL, headers={"X-API-Key": TEST_API_KEY}).status_code == 429
+
+
+def test_authorization_header_wins_over_x_api_key(anon: TestClient) -> None:
+    response = anon.get(
+        USERS_URL, headers={"Authorization": "Bearer wrong", "X-API-Key": TEST_API_KEY}
+    )
+
+    assert response.status_code == 401
+
+
 def test_key_in_query_string_is_not_accepted(anon: TestClient) -> None:
     response = anon.get(USERS_URL, params={"api_key": TEST_API_KEY})
 
@@ -144,4 +165,8 @@ def test_openapi_documents_the_api_key_scheme(anon: TestClient) -> None:
     spec = anon.get("/openapi.json").json()
 
     assert spec["components"]["securitySchemes"]["ApiKey"]["scheme"] == "bearer"
-    assert spec["paths"]["/api/v1/users"]["get"]["security"] == [{"ApiKey": []}]
+    assert spec["components"]["securitySchemes"]["ApiKeyHeader"]["name"] == "X-API-Key"
+    assert spec["paths"]["/api/v1/users"]["get"]["security"] == [
+        {"ApiKey": []},
+        {"ApiKeyHeader": []},
+    ]

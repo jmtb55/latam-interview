@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 DESCRIPTION = """
 User management API with full CRUD over `/api/v1/users`.
 
-Every request under `/api/` needs an API key in the `Authorization` header:
-`Authorization: Bearer <key>`. Use the **Authorize** button to try the endpoints here.
+Every request under `/api/` needs an API key, sent as `Authorization: Bearer <key>`
+(or `X-API-Key: <key>`). Use the **Authorize** button to try the endpoints here.
 
 Errors always come back as `{"detail": ...}`. Validation errors (422) use FastAPI's
 standard format with a list of problems per field.

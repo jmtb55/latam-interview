@@ -34,7 +34,7 @@ def test_every_user_operation_documents_auth_errors(spec: dict[str, Any]) -> Non
     for path in (USERS, USER):
         for operation in spec["paths"][path].values():
             assert {"401", "429"} <= set(operation["responses"])
-            assert operation["security"] == [{"ApiKey": []}]
+            assert operation["security"] == [{"ApiKey": []}, {"ApiKeyHeader": []}]
 
 
 def test_create_documents_examples_and_headers(spec: dict[str, Any]) -> None:
