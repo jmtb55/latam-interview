@@ -125,7 +125,9 @@ def test_create_user_rejects_unknown_or_read_only_fields(client: TestClient, fie
     assert response.status_code == 422
 
 
-def test_create_user_rejects_non_json_body(client: TestClient) -> None:
-    response = client.post(USERS_URL, content="username=x", headers={"content-type": "text/plain"})
+def test_create_user_rejects_malformed_json(client: TestClient) -> None:
+    response = client.post(
+        USERS_URL, content='{"username": ', headers={"content-type": "application/json"}
+    )
 
     assert response.status_code == 422

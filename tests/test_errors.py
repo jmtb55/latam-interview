@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 from app.db import get_session
 from app.main import app
 from app.repository import UserRepository
-from tests.utils import USERS_URL
+from tests.utils import AUTH_HEADER, USERS_URL
 
 
 def test_database_outage_returns_503(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -29,7 +29,7 @@ def test_unexpected_error_returns_generic_500(session, monkeypatch: pytest.Monke
     monkeypatch.setattr(UserRepository, "get", boom)
     app.dependency_overrides[get_session] = lambda: session
     try:
-        with TestClient(app, raise_server_exceptions=False) as client:
+        with TestClient(app, headers=AUTH_HEADER, raise_server_exceptions=False) as client:
             response = client.get(f"{USERS_URL}/{uuid.uuid4()}")
     finally:
         app.dependency_overrides.clear()

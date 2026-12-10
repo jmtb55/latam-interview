@@ -7,6 +7,7 @@ from fastapi import Request, Response
 
 from app.config import get_settings
 from app.logging_config import request_id_var, trace_var
+from app.security import client_ip
 
 logger = logging.getLogger("app.access")
 
@@ -41,6 +42,7 @@ async def request_context(
                     "path": request.url.path,
                     "status": status_code,
                     "duration_ms": elapsed_ms,
+                    "remote_ip": client_ip(request),
                 }
             },
         )

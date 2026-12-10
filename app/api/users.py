@@ -2,25 +2,38 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, Security, status
 
 from app.api.deps import UserRepositoryDep
 from app.models import Role, User
 from app.schemas import ErrorResponse, UserCreate, UserPage, UserRead, UserUpdate
+from app.security import bearer_scheme
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/users", tags=["users"])
+router = APIRouter(
+    prefix="/users",
+    tags=["users"],
+    dependencies=[Security(bearer_scheme)],
+    responses={
+        401: {"model": ErrorResponse, "description": "Missing or invalid API key"},
+        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
+    },
+)
 
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "User not found"}}
 CONFLICT = {409: {"model": ErrorResponse, "description": "Username or email already in use"}}
+WRITE = {
+    413: {"model": ErrorResponse, "description": "Request body too large"},
+    415: {"model": ErrorResponse, "description": "Content-Type is not application/json"},
+}
 
 
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=UserRead,
-    responses=CONFLICT,
+    responses={**CONFLICT, **WRITE},
     summary="Create a user",
 )
 def create_user(
@@ -64,7 +77,7 @@ def get_user(user_id: uuid.UUID, repo: UserRepositoryDep) -> User:
 @router.put(
     "/{user_id}",
     response_model=UserRead,
-    responses={**NOT_FOUND, **CONFLICT},
+    responses={**NOT_FOUND, **CONFLICT, **WRITE},
     summary="Replace a user",
 )
 def replace_user(user_id: uuid.UUID, payload: UserCreate, repo: UserRepositoryDep) -> User:
@@ -78,7 +91,7 @@ def replace_user(user_id: uuid.UUID, payload: UserCreate, repo: UserRepositoryDe
 @router.patch(
     "/{user_id}",
     response_model=UserRead,
-    responses={**NOT_FOUND, **CONFLICT},
+    responses={**NOT_FOUND, **CONFLICT, **WRITE},
     summary="Update a user",
 )
 def update_user(user_id: uuid.UUID, payload: UserUpdate, repo: UserRepositoryDep) -> User:

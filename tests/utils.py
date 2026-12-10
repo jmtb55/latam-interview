@@ -2,6 +2,8 @@ import itertools
 from typing import Any
 
 USERS_URL = "/api/v1/users"
+TEST_API_KEY = "test-api-key"
+AUTH_HEADER = {"Authorization": f"Bearer {TEST_API_KEY}"}
 
 _counter = itertools.count(1)
 
