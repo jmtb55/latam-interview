@@ -1,3 +1,5 @@
+"""FastAPI dependencies shared by the routers."""
+
 from typing import Annotated
 
 from fastapi import Depends

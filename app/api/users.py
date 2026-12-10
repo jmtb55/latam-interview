@@ -1,12 +1,23 @@
+"""CRUD endpoints for users. Everything here sits under /api/ and needs an API key."""
+
 import logging
 import uuid
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, Request, Response, Security, status
+from fastapi import APIRouter, Body, Path, Query, Request, Response, Security, status
 
 from app.api.deps import UserRepositoryDep
+from app.api.openapi import (
+    AUTH_ERRORS,
+    CONFLICT,
+    EXAMPLE_ID,
+    NOT_FOUND,
+    WRITE_ERRORS,
+    header,
+    success,
+)
 from app.models import Role, User
-from app.schemas import ErrorResponse, UserCreate, UserPage, UserRead, UserUpdate
+from app.schemas import UserCreate, UserPage, UserRead, UserUpdate
 from app.security import bearer_scheme
 
 logger = logging.getLogger(__name__)
@@ -15,29 +26,74 @@ router = APIRouter(
     prefix="/users",
     tags=["users"],
     dependencies=[Security(bearer_scheme)],
-    responses={
-        401: {"model": ErrorResponse, "description": "Missing or invalid API key"},
-        429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
-    },
+    responses=AUTH_ERRORS,
 )
 
-NOT_FOUND = {404: {"model": ErrorResponse, "description": "User not found"}}
-CONFLICT = {409: {"model": ErrorResponse, "description": "Username or email already in use"}}
-WRITE = {
-    413: {"model": ErrorResponse, "description": "Request body too large"},
-    415: {"model": ErrorResponse, "description": "Content-Type is not application/json"},
+CREATE_EXAMPLES: dict[str, Any] = {
+    "minimal": {
+        "summary": "Only the required fields",
+        "description": "`role` defaults to `user` and `active` to `true`.",
+        "value": {
+            "username": "jperez",
+            "email": "juan.perez@example.com",
+            "first_name": "Juan",
+            "last_name": "Perez",
+        },
+    },
+    "admin": {
+        "summary": "Admin user",
+        "value": {
+            "username": "mgonzalez",
+            "email": "maria.gonzalez@example.com",
+            "first_name": "Maria",
+            "last_name": "Gonzalez",
+            "role": "admin",
+        },
+    },
+    "inactive_guest": {
+        "summary": "Inactive guest",
+        "value": {
+            "username": "guest.01",
+            "email": "guest01@example.com",
+            "first_name": "Ana",
+            "last_name": "Rojas",
+            "role": "guest",
+            "active": False,
+        },
+    },
 }
+UPDATE_EXAMPLES: dict[str, Any] = {
+    "deactivate": {"summary": "Deactivate a user", "value": {"active": False}},
+    "promote": {"summary": "Make a user admin", "value": {"role": "admin"}},
+    "rename": {
+        "summary": "Change the name",
+        "value": {"first_name": "Juan Carlos", "last_name": "Perez Soto"},
+    },
+}
+
+UserId = Annotated[
+    uuid.UUID, Path(description="Id of the user, as returned on creation.", examples=[EXAMPLE_ID])
+]
+NewUser = Annotated[UserCreate, Body(openapi_examples=CREATE_EXAMPLES)]
+UserChanges = Annotated[UserUpdate, Body(openapi_examples=UPDATE_EXAMPLES)]
 
 
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=UserRead,
-    responses={**CONFLICT, **WRITE},
+    responses={
+        201: success(
+            "User created.",
+            Location=header("Path of the new user.", "string"),
+        ),
+        **CONFLICT,
+        **WRITE_ERRORS,
+    },
     summary="Create a user",
 )
 def create_user(
-    payload: UserCreate, repo: UserRepositoryDep, request: Request, response: Response
+    payload: NewUser, repo: UserRepositoryDep, request: Request, response: Response
 ) -> User:
     """Creates a user. `username` and `email` must be unique (case-insensitive).
 
@@ -50,15 +106,21 @@ def create_user(
     return user
 
 
-@router.get("", response_model=UserPage, summary="List users")
+@router.get(
+    "",
+    response_model=UserPage,
+    responses={200: success("A page of users.")},
+    summary="List users",
+)
 def list_users(
     repo: UserRepositoryDep,
-    limit: Annotated[int, Query(ge=1, le=100, description="Page size")] = 20,
-    offset: Annotated[int, Query(ge=0, description="Number of users to skip")] = 0,
-    role: Annotated[Role | None, Query(description="Filter by role")] = None,
-    active: Annotated[bool | None, Query(description="Filter by active flag")] = None,
+    limit: Annotated[int, Query(ge=1, le=100, description="Page size.", examples=[20])] = 20,
+    offset: Annotated[int, Query(ge=0, description="Number of users to skip.", examples=[0])] = 0,
+    role: Annotated[Role | None, Query(description="Only users with this role.")] = None,
+    active: Annotated[bool | None, Query(description="Only active or inactive users.")] = None,
 ) -> UserPage:
-    """Returns users ordered by creation date, oldest first, with offset pagination."""
+    """Returns users ordered by creation date, oldest first. Use `limit` and
+    `offset` to page through them; `total` is the count across all pages."""
     users, total = repo.list(limit=limit, offset=offset, role=role, active=active)
     return UserPage(
         items=[UserRead.model_validate(u) for u in users],
@@ -68,8 +130,13 @@ def list_users(
     )
 
 
-@router.get("/{user_id}", response_model=UserRead, responses=NOT_FOUND, summary="Get a user")
-def get_user(user_id: uuid.UUID, repo: UserRepositoryDep) -> User:
+@router.get(
+    "/{user_id}",
+    response_model=UserRead,
+    responses={200: success("The user."), **NOT_FOUND},
+    summary="Get a user",
+)
+def get_user(user_id: UserId, repo: UserRepositoryDep) -> User:
     """Returns a single user by id."""
     return repo.get(user_id)
 
@@ -77,10 +144,10 @@ def get_user(user_id: uuid.UUID, repo: UserRepositoryDep) -> User:
 @router.put(
     "/{user_id}",
     response_model=UserRead,
-    responses={**NOT_FOUND, **CONFLICT, **WRITE},
+    responses={200: success("The replaced user."), **NOT_FOUND, **CONFLICT, **WRITE_ERRORS},
     summary="Replace a user",
 )
-def replace_user(user_id: uuid.UUID, payload: UserCreate, repo: UserRepositoryDep) -> User:
+def replace_user(user_id: UserId, payload: NewUser, repo: UserRepositoryDep) -> User:
     """Replaces every editable field. Omitted optional fields go back to their
     defaults (`role=user`, `active=true`)."""
     user = repo.update(user_id, payload.model_dump())
@@ -91,10 +158,10 @@ def replace_user(user_id: uuid.UUID, payload: UserCreate, repo: UserRepositoryDe
 @router.patch(
     "/{user_id}",
     response_model=UserRead,
-    responses={**NOT_FOUND, **CONFLICT, **WRITE},
+    responses={200: success("The updated user."), **NOT_FOUND, **CONFLICT, **WRITE_ERRORS},
     summary="Update a user",
 )
-def update_user(user_id: uuid.UUID, payload: UserUpdate, repo: UserRepositoryDep) -> User:
+def update_user(user_id: UserId, payload: UserChanges, repo: UserRepositoryDep) -> User:
     """Updates only the fields sent in the body. Use `{"active": false}` to deactivate
     a user without deleting it."""
     user = repo.update(user_id, payload.model_dump(exclude_unset=True))
@@ -105,11 +172,12 @@ def update_user(user_id: uuid.UUID, payload: UserUpdate, repo: UserRepositoryDep
 @router.delete(
     "/{user_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=NOT_FOUND,
+    responses={204: success("User deleted. No body."), **NOT_FOUND},
     summary="Delete a user",
 )
-def delete_user(user_id: uuid.UUID, repo: UserRepositoryDep) -> Response:
-    """Permanently deletes a user."""
+def delete_user(user_id: UserId, repo: UserRepositoryDep) -> Response:
+    """Permanently deletes a user. To keep the record, set `active` to `false`
+    with PATCH instead."""
     repo.delete(user_id)
     logger.info("deleted user %s", user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
