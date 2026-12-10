@@ -2,3 +2,6 @@ project_id   = "my-gcp-project"
 region       = "us-central1"
 github_owner = "my-github-user"
 github_repo  = "users-api"
+min_instances = 0
+alert_email   = "me@example.com"
+service_url   = "" # set after the first deploy

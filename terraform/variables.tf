@@ -44,3 +44,21 @@ variable "trigger_branch" {
   type        = string
   default     = "^main$"
 }
+
+variable "min_instances" {
+  description = "Cloud Run instances kept warm. 1 avoids cold starts (about USD 10/month), 0 scales to zero."
+  type        = number
+  default     = 0
+}
+
+variable "alert_email" {
+  description = "Where monitoring alerts are sent. Leave empty to skip alerting."
+  type        = string
+  default     = ""
+}
+
+variable "service_url" {
+  description = "Public URL of the Cloud Run service, known after the first deploy. Leave empty to skip the uptime check."
+  type        = string
+  default     = ""
+}
