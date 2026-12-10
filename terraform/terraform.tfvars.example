@@ -1,0 +1,4 @@
+project_id   = "my-gcp-project"
+region       = "us-central1"
+github_owner = "my-github-user"
+github_repo  = "users-api"
