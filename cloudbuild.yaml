@@ -115,7 +115,7 @@ steps:
       - --set-cloudsql-instances=${_SQL_INSTANCE}
       - --set-secrets=DATABASE_URL=${_DB_SECRET}:latest
       - --set-env-vars=ENVIRONMENT=production,GOOGLE_CLOUD_PROJECT=${PROJECT_ID}
-      - --no-invoker-iam-check
+      - --allow-unauthenticated
       - --port=8080
       - --cpu=1
       - --memory=512Mi

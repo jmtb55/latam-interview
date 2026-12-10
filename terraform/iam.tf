@@ -29,7 +29,7 @@ resource "google_service_account" "build" {
 resource "google_project_iam_member" "build" {
   for_each = toset([
     "roles/logging.logWriter",
-    "roles/run.developer",
+    "roles/run.admin",
   ])
 
   project = var.project_id
