@@ -20,3 +20,9 @@ addopts = "-ra --cov=app --cov-report=term-missing --cov-fail-under=90"
 
 [tool.coverage.run]
 branch = true
+
+[tool.mypy]
+python_version = "3.13"
+files = ["app"]
+strict = true
+plugins = ["pydantic.mypy"]

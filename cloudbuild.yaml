@@ -38,7 +38,7 @@ steps:
 
   - id: lint
     name: gcr.io/cloud-builders/docker
-    args: ["run", "--rm", "users-api-test", "sh", "-c", "ruff check . && ruff format --check ."]
+    args: ["run", "--rm", "users-api-test", "sh", "-c", "ruff check . && ruff format --check . && mypy"]
     waitFor: [build-test-image]
 
   - id: audit

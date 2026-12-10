@@ -1,3 +1,6 @@
+"""Database access for users. Raises domain errors that errors.py turns into
+HTTP responses, so the routers stay free of SQL and status codes."""
+
 import uuid
 from typing import Any
 

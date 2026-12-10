@@ -1,3 +1,6 @@
+"""Database engine and sessions. The engine is created lazily so tests can point
+the app at another database before anything connects."""
+
 from collections.abc import Iterator
 from functools import lru_cache
 

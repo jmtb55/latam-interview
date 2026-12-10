@@ -1,3 +1,5 @@
+"""In-memory sliding window rate limiter."""
+
 import math
 import time
 from collections import deque

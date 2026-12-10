@@ -1,3 +1,5 @@
+"""SQLAlchemy models. The table itself is created by the Alembic migrations."""
+
 import enum
 import uuid
 from datetime import UTC, datetime

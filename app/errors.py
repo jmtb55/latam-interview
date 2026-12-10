@@ -1,3 +1,5 @@
+"""Domain exceptions and the handlers that map them to HTTP responses."""
+
 import logging
 
 from fastapi import FastAPI, Request, status

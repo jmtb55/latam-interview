@@ -16,6 +16,7 @@ test: db
 lint:
 	$(BIN)/ruff check .
 	$(BIN)/ruff format --check .
+	$(BIN)/mypy
 
 audit:
 	$(BIN)/pip-audit -r requirements.txt

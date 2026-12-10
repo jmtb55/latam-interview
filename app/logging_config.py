@@ -1,8 +1,12 @@
+"""Structured logging. In Cloud Run every line is parsed as a log entry, so
+`severity` sets the level and the trace field links logs to the request."""
+
 import json
 import logging
 import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from typing import Any
 
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 trace_var: ContextVar[str | None] = ContextVar("trace", default=None)
@@ -18,19 +22,23 @@ class RequestContextFilter(logging.Filter):
 class JsonFormatter(logging.Formatter):
     """One JSON object per line, using the field names Cloud Logging understands."""
 
+    EXTRA_FIELDS = (
+        ("request_id", "request_id"),
+        ("trace", "logging.googleapis.com/trace"),
+        ("http", "http"),
+    )
+
     def format(self, record: logging.LogRecord) -> str:
-        entry = {
+        entry: dict[str, Any] = {
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "severity": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
         }
-        if getattr(record, "request_id", None):
-            entry["request_id"] = record.request_id
-        if getattr(record, "trace", None):
-            entry["logging.googleapis.com/trace"] = record.trace
-        if getattr(record, "http", None):
-            entry["http"] = record.http
+        for attr, key in self.EXTRA_FIELDS:
+            value = getattr(record, attr, None)
+            if value:
+                entry[key] = value
         if record.exc_info:
             entry["exception"] = self.formatException(record.exc_info)
         return json.dumps(entry, default=str)

@@ -1,3 +1,5 @@
+"""Settings read from environment variables (or a .env file)."""
+
 from functools import lru_cache
 from typing import Literal
 
