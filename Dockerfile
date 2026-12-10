@@ -20,9 +20,19 @@ COPY . .
 CMD ["pytest"]
 
 
+# pip is only needed to build. Leaving it out of the final image also drops the
+# libraries it bundles (urllib3, msgpack, ...), which scanners flag.
+FROM deps AS runtime-venv
+RUN pip uninstall -y pip
+
+
 FROM base AS runtime
-RUN useradd --system --uid 10001 --no-create-home app
-COPY --from=deps /opt/venv /opt/venv
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
+    && useradd --system --uid 10001 --no-create-home app
+COPY --from=runtime-venv /opt/venv /opt/venv
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
