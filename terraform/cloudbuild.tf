@@ -5,6 +5,7 @@ resource "google_cloudbuild_trigger" "deploy" {
   description     = "Test, build and deploy ${var.service_name} on push"
   filename        = "cloudbuild.yaml"
   service_account = google_service_account.build.id
+  ignored_files   = ["*.md", "**/*.md", "terraform/**"]
 
   github {
     owner = var.github_owner
