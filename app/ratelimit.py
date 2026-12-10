@@ -2,7 +2,15 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from threading import Lock
+
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    remaining: int
+    reset: int
 
 
 class SlidingWindowLimiter:
@@ -26,29 +34,31 @@ class SlidingWindowLimiter:
         self._events: dict[str, deque[float]] = {}
         self._lock = Lock()
 
-    def hit(self, key: str) -> int:
-        """Records an event for `key`. Returns 0 if allowed, otherwise the
-        seconds to wait. Rejected events are not recorded."""
+    def hit(self, key: str) -> Decision:
+        """Records an event for `key` if it is under the limit. `reset` is the
+        number of seconds until the oldest event in the window expires."""
         with self._lock:
             now = self._clock()
             events = self._events_for(key, now)
-            if len(events) >= self.limit:
-                return self._wait(events, now)
-            events.append(now)
-            return 0
+            allowed = len(events) < self.limit
+            if allowed:
+                events.append(now)
+            return Decision(allowed, self.limit - len(events), self._reset(events, now))
 
     def retry_after(self, key: str) -> int:
-        """Like `hit` but without recording anything."""
+        """Seconds until `key` is under the limit again, without recording anything."""
         with self._lock:
             now = self._clock()
             events = self._events_for(key, now)
-            return self._wait(events, now) if len(events) >= self.limit else 0
+            return self._reset(events, now) if len(events) >= self.limit else 0
 
     def reset(self) -> None:
         with self._lock:
             self._events.clear()
 
-    def _wait(self, events: deque[float], now: float) -> int:
+    def _reset(self, events: deque[float], now: float) -> int:
+        if not events:
+            return 0
         return max(1, math.ceil(events[0] + self.window - now))
 
     def _events_for(self, key: str, now: float) -> deque[float]:

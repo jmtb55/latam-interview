@@ -86,13 +86,25 @@ async def security_headers_middleware(request: Request, call_next: CallNext) -> 
 
 
 async def rate_limit_middleware(request: Request, call_next: CallNext) -> Response:
-    if request.url.path.startswith(API_PREFIX):
-        ip = client_ip(request)
-        wait = request.app.state.request_limiter.hit(ip)
-        if wait:
-            logger.warning("rate limit exceeded for %s", ip)
-            return error_response(429, "Too many requests", {"Retry-After": str(wait)})
-    return await call_next(request)
+    if not request.url.path.startswith(API_PREFIX):
+        return await call_next(request)
+
+    ip = client_ip(request)
+    limiter = request.app.state.request_limiter
+    decision = limiter.hit(ip)
+    headers = {
+        "RateLimit-Limit": str(limiter.limit),
+        "RateLimit-Remaining": str(decision.remaining),
+        "RateLimit-Reset": str(decision.reset),
+    }
+    if not decision.allowed:
+        logger.warning("rate limit exceeded for %s", ip)
+        return error_response(
+            429, "Too many requests", {**headers, "Retry-After": str(decision.reset)}
+        )
+    response = await call_next(request)
+    response.headers.update(headers)
+    return response
 
 
 async def api_key_middleware(request: Request, call_next: CallNext) -> Response:
@@ -107,12 +119,16 @@ async def api_key_middleware(request: Request, call_next: CallNext) -> Response:
             429, "Too many failed authentication attempts", {"Retry-After": str(wait)}
         )
 
-    scheme, _, key = request.headers.get("authorization", "").partition(" ")
+    authorization = request.headers.get("authorization")
+    scheme, _, key = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not is_valid_api_key(key.strip()):
-        failures.hit(ip)
-        logger.warning(
-            "authentication failed for %s %s from %s", request.method, request.url.path, ip
-        )
+        # A request without the header isn't guessing a key, so only
+        # requests that send a wrong one count towards the lockout.
+        if authorization is not None:
+            failures.hit(ip)
+            logger.warning(
+                "authentication failed for %s %s from %s", request.method, request.url.path, ip
+            )
         return error_response(
             401, "Invalid or missing API key", {"WWW-Authenticate": 'Bearer realm="users-api"'}
         )

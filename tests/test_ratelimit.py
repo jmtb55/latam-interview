@@ -1,4 +1,4 @@
-from app.ratelimit import SlidingWindowLimiter
+from app.ratelimit import Decision, SlidingWindowLimiter
 
 
 class FakeClock:
@@ -12,16 +12,16 @@ class FakeClock:
 def test_allows_up_to_the_limit() -> None:
     limiter = SlidingWindowLimiter(2, 60, clock=FakeClock())
 
-    assert limiter.hit("a") == 0
-    assert limiter.hit("a") == 0
-    assert limiter.hit("a") == 60
+    assert limiter.hit("a") == Decision(allowed=True, remaining=1, reset=60)
+    assert limiter.hit("a") == Decision(allowed=True, remaining=0, reset=60)
+    assert limiter.hit("a") == Decision(allowed=False, remaining=0, reset=60)
 
 
 def test_keys_are_independent() -> None:
     limiter = SlidingWindowLimiter(1, 60, clock=FakeClock())
 
-    assert limiter.hit("a") == 0
-    assert limiter.hit("b") == 0
+    assert limiter.hit("a").allowed
+    assert limiter.hit("b").allowed
 
 
 def test_window_slides() -> None:
@@ -32,10 +32,12 @@ def test_window_slides() -> None:
     limiter.hit("a")
 
     clock.now += 20
-    assert limiter.hit("a") == 10
+    decision = limiter.hit("a")
+    assert not decision.allowed
+    assert decision.reset == 10
 
     clock.now += 10
-    assert limiter.hit("a") == 0
+    assert limiter.hit("a") == Decision(allowed=True, remaining=0, reset=30)
 
 
 def test_rejected_hits_are_not_counted() -> None:
@@ -46,7 +48,7 @@ def test_rejected_hits_are_not_counted() -> None:
         limiter.hit("a")
 
     clock.now += 60
-    assert limiter.hit("a") == 0
+    assert limiter.hit("a").allowed
 
 
 def test_retry_after_does_not_record() -> None:
@@ -64,7 +66,7 @@ def test_reset_clears_state() -> None:
 
     limiter.reset()
 
-    assert limiter.hit("a") == 0
+    assert limiter.hit("a").allowed
 
 
 def test_stale_keys_are_evicted_when_full() -> None:

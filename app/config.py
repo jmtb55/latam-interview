@@ -16,9 +16,9 @@ class Settings(BaseSettings):
     google_cloud_project: str | None = None
 
     api_key_hashes: str = ""
-    rate_limit_requests: int = 60
+    rate_limit_requests: int = 600
     rate_limit_window_seconds: int = 60
-    auth_failure_limit: int = 10
+    auth_failure_limit: int = 20
     auth_failure_window_seconds: int = 300
     max_body_bytes: int = 16 * 1024
     trusted_proxy_hops: int = 0

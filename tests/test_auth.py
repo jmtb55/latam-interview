@@ -106,9 +106,7 @@ def test_rejected_key_is_not_logged(anon: TestClient, caplog: pytest.LogCaptureF
     assert "leaked-secret-value" not in caplog.text
 
 
-def test_repeated_failures_lock_out_the_client(
-    anon: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_repeated_wrong_keys_lock_out_the_client(anon: TestClient) -> None:
     app.state.auth_failure_limiter = SlidingWindowLimiter(3, 300)
     for _ in range(3):
         assert anon.get(USERS_URL, headers={"Authorization": "Bearer guess"}).status_code == 401
@@ -119,17 +117,27 @@ def test_repeated_failures_lock_out_the_client(
     assert int(response.headers["retry-after"]) > 0
 
 
+def test_requests_without_a_key_do_not_count_towards_lockout(anon: TestClient) -> None:
+    app.state.auth_failure_limiter = SlidingWindowLimiter(3, 300)
+    for _ in range(10):
+        assert anon.get(USERS_URL).status_code == 401
+
+    response = anon.get(USERS_URL, headers={"Authorization": f"Bearer {TEST_API_KEY}"})
+
+    assert response.status_code == 200
+
+
 def test_lockout_is_per_client(anon: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
     app.state.auth_failure_limiter = SlidingWindowLimiter(1, 300)
-    anon.get(USERS_URL, headers={"X-Forwarded-For": "203.0.113.1"})
+    valid = f"Bearer {TEST_API_KEY}"
+    anon.get(USERS_URL, headers={"Authorization": "Bearer guess", "X-Forwarded-For": "203.0.113.1"})
 
-    response = anon.get(
-        USERS_URL,
-        headers={"Authorization": f"Bearer {TEST_API_KEY}", "X-Forwarded-For": "203.0.113.2"},
-    )
+    locked = anon.get(USERS_URL, headers={"Authorization": valid, "X-Forwarded-For": "203.0.113.1"})
+    other = anon.get(USERS_URL, headers={"Authorization": valid, "X-Forwarded-For": "203.0.113.2"})
 
-    assert response.status_code == 200
+    assert locked.status_code == 429
+    assert other.status_code == 200
 
 
 def test_openapi_documents_the_api_key_scheme(anon: TestClient) -> None:

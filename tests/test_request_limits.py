@@ -31,6 +31,24 @@ class TestRateLimit:
         assert response.json() == {"detail": "Too many requests"}
         assert 0 < int(response.headers["retry-after"]) <= 60
 
+    def test_responses_advertise_the_limit(self, client: TestClient, limited: None) -> None:
+        first = client.get(USERS_URL)
+        second = client.get(USERS_URL)
+
+        assert first.headers["ratelimit-limit"] == "3"
+        assert first.headers["ratelimit-remaining"] == "2"
+        assert second.headers["ratelimit-remaining"] == "1"
+        assert 0 < int(second.headers["ratelimit-reset"]) <= 60
+
+    def test_429_includes_limit_headers(self, client: TestClient, limited: None) -> None:
+        for _ in range(3):
+            client.get(USERS_URL)
+
+        response = client.get(USERS_URL)
+
+        assert response.headers["ratelimit-remaining"] == "0"
+        assert response.headers["retry-after"] == response.headers["ratelimit-reset"]
+
     def test_health_is_not_rate_limited(self, client: TestClient, limited: None) -> None:
         for _ in range(5):
             assert client.get("/health").status_code == 200
